@@ -1,0 +1,8 @@
+{
+  "inlineJs": [
+    "client.js"
+  ],
+  "prefix": "tfa-",
+  "ignoreClasses": [],
+  "strictColors": true
+}

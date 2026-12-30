@@ -1,0 +1,51 @@
+{
+  "name": "@wgq/dsh-2fa",
+  "version": "0.1.0",
+  "private": false,
+  "type": "module",
+  "description": "DSH 工作台 2FA 令牌管理与强加密验证器插件：支持 TOTP/HOTP/Steam 实时动态验证码、otpauth 与 Google Authenticator 迁移批量导入、恢复码管理、scrypt+HKDF+AES-256-GCM 加密备份及跨插件安全服务注入。",
+  "license": "MIT",
+  "main": "index.js",
+  "engines": {
+    "node": ">=20.0.0",
+    "dsh": "^0.3.0-rc.1"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/",
+    "lib/",
+    "README.md"
+  ],
+  "scripts": {
+    "sync:ui": "node scripts/sync-ui.mjs",
+    "lint:ui": "node scripts/lint-ui.mjs",
+    "preview": "node scripts/preview-server.mjs",
+    "test": "node scripts/lint-ui.mjs --quiet && node --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "@wgq/workbench-ui": "github:wuguoqiang0820/workbench-ui-kit"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-plugin-manager"
+      ]
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "2FA Authenticator",
+    "description": "Encrypted 2FA token manager for DSH: live TOTP/HOTP/Steam codes, otpauth & Google Authenticator batch import, recovery code tracking, and encrypted backups."
+  }
+}

@@ -1,0 +1,5 @@
+# Bundle patch: mount @wgq/dsh-2fa host plugin lazily (zero boot overhead).
+- insert:
+    - id: wgq-2fa
+      name: '@wgq/dsh-2fa'
+      config: {}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "2FA 验证器",
+    "description": "DSH 本地强加密双因素认证（2FA）令牌管理中心：支持 TOTP/HOTP/Steam 实时动态码、Google Authenticator 批量导入、恢复码追踪与加密备份。"
+  }
+}
