@@ -1584,9 +1584,19 @@ window.__ModuleLoader__.load({
       const [newPass, setNewPass] = useState('');
       const [confirmPass, setConfirmPass] = useState('');
 
+      // Cloud sync (wgq-auth shard) + optional secondary passphrase state
+      const [cloudBusy, setCloudBusy] = useState(false);
+      const [remoteUnlockPass, setRemoteUnlockPass] = useState('');
+      const [remoteUnlockRemember, setRemoteUnlockRemember] = useState(true);
+      const [secCurPass, setSecCurPass] = useState('');
+      const [secNewPass, setSecNewPass] = useState('');
+      const [secConfirmPass, setSecConfirmPass] = useState('');
+      const [secRemember, setSecRemember] = useState(true);
+
       const refreshingCodesRef = useRef(false);
       const toastTimerRef = useRef(null);
       const blurInitializedRef = useRef(false);
+      const autoPullAttemptedRef = useRef(false);
 
       const showToast = useCallback((text, type = 'ok') => {
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -1650,6 +1660,29 @@ window.__ModuleLoader__.load({
         void loadOverview();
       }, [loadOverview]);
 
+      // Automatically pull newer remote dsh-2fa.enc.json shard once on panel open when wgq-auth is ready
+      useEffect(() => {
+        if (autoPullAttemptedRef.current) return;
+        const cs = overview?.cloudSync;
+        if (!overview?.status?.unlocked || !cs?.enabled || !cs?.autoPullOnOpen || !cs?.authChannel?.ready) return;
+        autoPullAttemptedRef.current = true;
+        void apiFetch('/cloud/sync', {
+          method: 'POST',
+          body: JSON.stringify({ mode: 'pull-if-newer' }),
+        })
+          .then((data) => {
+            applyOverview(data);
+            if (data.syncResult?.needsSecondaryPassphrase) {
+              showToast('检测到远端双层加密 2FA 分片，请输入 2FA 独立二次口令恢复', 'err');
+            } else if (data.syncResult?.direction === 'pull' || data.syncResult?.direction === 'merged-push') {
+              showToast(`已从凭据中心自动恢复 ${data.entries?.length ?? 0} 条 2FA 令牌`);
+            }
+          })
+          .catch(() => {
+            // keep silent on background open-pull errors; status panel displays detail
+          });
+      }, [overview, applyOverview, showToast]);
+
       // Tick every 250ms for smooth countdown & automatic period rollover refresh
       useEffect(() => {
         const timer = setInterval(() => {
@@ -1678,6 +1711,16 @@ window.__ModuleLoader__.load({
         policy: { autoLockMinutes: 0, allowAgentGenerate: false, showNextCode: true, blurCodesByDefault: false },
       };
       const policy = status.policy || {};
+      const cloudSync = overview?.cloudSync || {
+        enabled: true,
+        autoSyncOnWrite: true,
+        autoPullOnOpen: true,
+        encryptionMode: 'auth-shared',
+        shardFile: 'dsh-2fa.enc.json',
+        needsSecondaryPassphrase: false,
+        authChannel: { available: false, compatible: false, ready: false, repoUrl: '' },
+      };
+      const authCh = cloudSync.authChannel || {};
       const entries = overview?.entries || [];
       const audit = overview?.audit || [];
 
@@ -2165,6 +2208,138 @@ window.__ModuleLoader__.load({
         }
       };
 
+      const handleCloudConfigToggle = async (patch) => {
+        try {
+          const data = await apiFetch('/cloud/config', {
+            method: 'PUT',
+            body: JSON.stringify(patch),
+          });
+          setOverview((prev) => (prev ? { ...prev, cloudSync: data.cloudSync } : prev));
+          showToast('云同步配置已更新');
+        } catch (err) {
+          showToast(err.message || '更新云同步配置失败', 'err');
+        }
+      };
+
+      const handleCloudSync = async (mode = 'sync') => {
+        setCloudBusy(true);
+        try {
+          const data = await apiFetch('/cloud/sync', {
+            method: 'POST',
+            body: JSON.stringify({ mode }),
+          });
+          applyOverview(data);
+          const r = data.syncResult || {};
+          if (r.needsSecondaryPassphrase) {
+            showToast('远端分片受独立二次口令保护，请先输入二次口令解密恢复', 'err');
+          } else if (r.direction === 'up-to-date') {
+            showToast('本地与凭据中心云端分片已是最新一致');
+          } else if (r.direction === 'noop') {
+            showToast('本地与远端均暂无令牌可同步');
+          } else {
+            showToast(`同步成功（${r.direction || mode} · rev ${r.revision ?? 0}）`);
+          }
+        } catch (err) {
+          showToast(err.message || '云同步失败', 'err');
+          void loadOverview({ silent: true });
+        } finally {
+          setCloudBusy(false);
+        }
+      };
+
+      const handleUnlockRemoteCloud = async (e) => {
+        e.preventDefault();
+        if (!remoteUnlockPass) return;
+        setCloudBusy(true);
+        try {
+          const data = await apiFetch('/cloud/unlock-remote', {
+            method: 'POST',
+            body: JSON.stringify({
+              passphrase: remoteUnlockPass,
+              rememberLocally: remoteUnlockRemember,
+            }),
+          });
+          setRemoteUnlockPass('');
+          applyOverview(data);
+          showToast(`已解密并恢复 ${data.entries?.length ?? 0} 条 2FA 令牌`);
+        } catch (err) {
+          showToast(err.message || '二次口令解密失败', 'err');
+        } finally {
+          setCloudBusy(false);
+        }
+      };
+
+      const handleGenerateSecPass = async () => {
+        try {
+          const data = await apiFetch('/passphrase/generate', { method: 'POST', body: '{}' });
+          setSecNewPass(data.passphrase);
+          setSecConfirmPass(data.passphrase);
+          await copyToClipboard(data.passphrase);
+          showToast('已生成独立二次口令并复制到剪贴板，请务必妥善保存！');
+        } catch (err) {
+          showToast(err.message || '生成口令失败', 'err');
+        }
+      };
+
+      const handleEnableDoubleEncrypt = async (e) => {
+        e.preventDefault();
+        if (secNewPass !== secConfirmPass) {
+          showToast('两次输入的 2FA 二次口令不一致', 'err');
+          return;
+        }
+        setCloudBusy(true);
+        try {
+          const data = await apiFetch('/cloud/secondary-passphrase', {
+            method: 'POST',
+            body: JSON.stringify({
+              mode: 'double-encrypted',
+              currentPassphrase: secCurPass,
+              newPassphrase: secNewPass,
+              rememberLocally: secRemember,
+            }),
+          });
+          setSecCurPass('');
+          setSecNewPass('');
+          setSecConfirmPass('');
+          applyOverview(data);
+          showToast('已启用 2FA 独立二次口令双层加密并同步到云端分片');
+        } catch (err) {
+          showToast(err.message || '设置独立二次口令失败', 'err');
+        } finally {
+          setCloudBusy(false);
+        }
+      };
+
+      const handleSwitchToAuthShared = async () => {
+        setCloudBusy(true);
+        try {
+          const data = await apiFetch('/cloud/secondary-passphrase', {
+            method: 'POST',
+            body: JSON.stringify({
+              mode: 'auth-shared',
+              currentPassphrase: secCurPass,
+            }),
+          });
+          setSecCurPass('');
+          applyOverview(data);
+          showToast('已切换为凭据中心共享口令同步（单层强加密）');
+        } catch (err) {
+          showToast(err.message || '切换加密模式失败', 'err');
+        } finally {
+          setCloudBusy(false);
+        }
+      };
+
+      const handleForgetSecPass = async () => {
+        try {
+          const data = await apiFetch('/cloud/forget-passphrase', { method: 'POST', body: '{}' });
+          setOverview((prev) => (prev ? { ...prev, cloudSync: data.cloudSync } : prev));
+          showToast('已清除本机记住的 2FA 二次口令，下次同步需重新输入');
+        } catch (err) {
+          showToast(err.message || '清除失败', 'err');
+        }
+      };
+
       // Loading State
       if (loading && !overview) {
         return h(
@@ -2279,6 +2454,17 @@ window.__ModuleLoader__.load({
               {
                 type: 'button',
                 className: 'tfa-btn',
+                disabled: cloudBusy || !authCh.ready,
+                title: authCh.ready ? `通过凭据中心同步 ${cloudSync.shardFile}` : '请先在凭据中心配置 GitHub 私有仓库',
+                onClick: () => void handleCloudSync('sync'),
+              },
+              cloudBusy ? '同步中...' : '云同步',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'tfa-btn',
                 onClick: () => setTab('import'),
               },
               '导入 / 备份',
@@ -2345,11 +2531,85 @@ window.__ModuleLoader__.load({
               className: 'tfa-hero-card tfa-hero-clickable',
               onClick: () => setTab('security'),
             },
-            h('div', { className: 'tfa-hero-top' }, h('span', { className: 'tfa-hero-label' }, '加密与跨插件策略'), h('span', { className: `tfa-dot ${policy.allowAgentGenerate ? 'is-warn' : 'is-ok'}` })),
-            h('div', { className: 'tfa-hero-val' }, policy.allowAgentGenerate ? 'Agent 允许' : 'Agent 拦截'),
-            h('div', { className: 'tfa-hero-sub' }, status.protectionMode === 'passphrase' ? 'scrypt + AES-256-GCM 主口令' : 'HKDF + AES-256-GCM 本地封装'),
+            h(
+              'div',
+              { className: 'tfa-hero-top' },
+              h('span', { className: 'tfa-hero-label' }, '凭据中心云分片'),
+              h('span', {
+                className: `tfa-dot ${
+                  cloudSync.needsSecondaryPassphrase
+                    ? 'is-warn'
+                    : authCh.ready
+                      ? 'is-ok'
+                      : 'is-subtle'
+                }`,
+              }),
+            ),
+            h(
+              'div',
+              { className: 'tfa-hero-val' },
+              cloudSync.needsSecondaryPassphrase
+                ? '待输入二次口令'
+                : authCh.ready
+                  ? (cloudSync.encryptionMode === 'double-encrypted' ? '双层加密同步' : '共享口令同步')
+                  : '仅本地存储',
+            ),
+            h(
+              'div',
+              { className: 'tfa-hero-sub' },
+              authCh.ready
+                ? `${cloudSync.shardFile} · rev ${cloudSync.remoteRevision || 0}`
+                : (authCh.available ? '请在凭据中心完成私库配置' : '未检测到 wgq-auth 凭据中心'),
+            ),
           ),
         ),
+
+        // Global Remote Secondary Passphrase Unlock Banner (for restoring double-encrypted shard on a new device)
+        cloudSync.needsSecondaryPassphrase && authCh.ready
+          ? h(
+              'form',
+              { className: 'tfa-card tfa-stack', onSubmit: handleUnlockRemoteCloud },
+              h(
+                'div',
+                { className: 'tfa-row tfa-between' },
+                h(
+                  'div',
+                  null,
+                  h('div', { className: 'tfa-strong' }, `检测到远端双层加密 2FA 分片（${cloudSync.shardFile}）`),
+                  h('div', { className: 'tfa-xs tfa-muted' }, '你已在云端开启 2FA 独立二次口令双层加密。请输入二次口令立即解密并恢复全部令牌与恢复码。'),
+                ),
+                h('span', { className: 'tfa-badge tfa-badge-purple' }, '双层加密 · 待解锁'),
+              ),
+              h(
+                'div',
+                { className: 'tfa-input-row' },
+                h('input', {
+                  type: 'password',
+                  className: 'tfa-input',
+                  required: true,
+                  minLength: 8,
+                  placeholder: '输入 2FA 独立二次口令（至少 8 位）',
+                  value: remoteUnlockPass,
+                  onChange: (e) => setRemoteUnlockPass(e.target.value),
+                }),
+                h(
+                  'button',
+                  { type: 'submit', className: 'tfa-btn tfa-btn-primary', disabled: cloudBusy },
+                  cloudBusy ? '解密恢复中...' : '解密并恢复令牌',
+                ),
+              ),
+              h(
+                'label',
+                { className: 'tfa-check-row' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: remoteUnlockRemember,
+                  onChange: (e) => setRemoteUnlockRemember(e.target.checked),
+                }),
+                '在本机使用 0600 密钥安全记住此二次口令（后续免重复输入；公共电脑请取消勾选）',
+              ),
+            )
+          : null,
 
         // Segmented Navigation
         h(
@@ -2965,15 +3225,277 @@ window.__ModuleLoader__.load({
             )
           : null,
 
-        // TAB 3: Security & Policy
+        // TAB 3: Security & Policy (+ wgq-auth Cloud Shard Sync)
         tab === 'security'
           ? h(
               'div',
-              { className: 'tfa-grid-2' },
+              { className: 'tfa-stack' },
+              // wgq-auth Independent Encrypted Shard Sync Card
               h(
                 'div',
                 { className: 'tfa-card tfa-stack' },
-                h('h2', { className: 'tfa-card-title' }, '运行策略与隐私控制'),
+                h(
+                  'div',
+                  { className: 'tfa-card-head' },
+                  h(
+                    'div',
+                    null,
+                    h(
+                      'div',
+                      { className: 'tfa-row' },
+                      h('h2', { className: 'tfa-card-title' }, '凭据中心 (wgq-auth) 独立加密分片同步'),
+                      h(
+                        'span',
+                        { className: `tfa-badge ${authCh.ready ? 'tfa-badge-ok' : 'tfa-badge-warn'}` },
+                        authCh.ready
+                          ? `已连接 · ${authCh.repoUrl}`
+                          : !authCh.available
+                            ? '未检测到凭据中心'
+                            : !authCh.compatible
+                              ? '需升级/重启凭据中心'
+                              : '凭据中心未就绪',
+                      ),
+                      h(
+                        'span',
+                        { className: `tfa-badge ${cloudSync.encryptionMode === 'double-encrypted' ? 'tfa-badge-purple' : 'tfa-badge-info'}` },
+                        cloudSync.encryptionMode === 'double-encrypted' ? '双层加密（独立二次口令）' : '单层强加密（共享私库口令）',
+                      ),
+                    ),
+                    h(
+                      'div',
+                      { className: 'tfa-xs tfa-muted' },
+                      `复用凭据中心已验证的 GitHub 私有仓库与 PAT，将 2FA 密钥存入独立密文分片 ${cloudSync.shardFile}（与 vault.enc.json 物理隔离，支持多机墓碑合并与新电脑自动恢复）。`,
+                    ),
+                  ),
+                  h(
+                    'div',
+                    { className: 'tfa-actions' },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'tfa-btn tfa-btn-primary tfa-btn-sm',
+                        disabled: cloudBusy || !authCh.ready,
+                        onClick: () => void handleCloudSync('sync'),
+                      },
+                      cloudBusy ? '同步中...' : '立即同步合并',
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'tfa-btn tfa-btn-sm',
+                        disabled: cloudBusy || !authCh.ready,
+                        onClick: () => void handleCloudSync('pull'),
+                      },
+                      '从云端拉取恢复',
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'tfa-btn tfa-btn-sm tfa-btn-danger',
+                        disabled: cloudBusy || !authCh.ready,
+                        onClick: () => void handleCloudSync('force-push'),
+                      },
+                      '强制覆盖云端',
+                    ),
+                  ),
+                ),
+
+                cloudSync.lastSyncError
+                  ? h('div', { className: 'tfa-alert tfa-alert-err' }, `上次同步提示：${cloudSync.lastSyncError}`)
+                  : null,
+
+                h(
+                  'div',
+                  { className: 'tfa-grid-2' },
+                  // Left column: Sync switches & status
+                  h(
+                    'div',
+                    { className: 'tfa-subcard tfa-stack' },
+                    h('div', { className: 'tfa-strong' }, '自动同步策略'),
+                    h(
+                      'div',
+                      null,
+                      h(
+                        'div',
+                        { className: 'tfa-setting-row' },
+                        h(
+                          'div',
+                          { className: 'tfa-setting-info' },
+                          h('span', { className: 'tfa-strong' }, '启用凭据中心分片同步'),
+                          h('span', { className: 'tfa-xs tfa-muted' }, '关闭后仅保留本地加密存储，不再读写云端分片'),
+                        ),
+                        h(Switch, {
+                          checked: Boolean(cloudSync.enabled),
+                          label: '启用凭据中心分片同步',
+                          onChange: (v) => void handleCloudConfigToggle({ enabled: v }),
+                        }),
+                      ),
+                      h(
+                        'div',
+                        { className: 'tfa-setting-row' },
+                        h(
+                          'div',
+                          { className: 'tfa-setting-info' },
+                          h('span', { className: 'tfa-strong' }, '增删改后自动加密推送'),
+                          h('span', { className: 'tfa-xs tfa-muted' }, '新增令牌、标记恢复码或删除后自动后台同步'),
+                        ),
+                        h(Switch, {
+                          checked: Boolean(cloudSync.autoSyncOnWrite),
+                          disabled: !cloudSync.enabled,
+                          label: '增删改后自动加密推送',
+                          onChange: (v) => void handleCloudConfigToggle({ autoSyncOnWrite: v }),
+                        }),
+                      ),
+                      h(
+                        'div',
+                        { className: 'tfa-setting-row' },
+                        h(
+                          'div',
+                          { className: 'tfa-setting-info' },
+                          h('span', { className: 'tfa-strong' }, '打开面板自动拉取合并'),
+                          h('span', { className: 'tfa-xs tfa-muted' }, '新电脑安装插件后打开即自动恢复最新 2FA 令牌'),
+                        ),
+                        h(Switch, {
+                          checked: Boolean(cloudSync.autoPullOnOpen),
+                          disabled: !cloudSync.enabled,
+                          label: '打开面板自动拉取合并',
+                          onChange: (v) => void handleCloudConfigToggle({ autoPullOnOpen: v }),
+                        }),
+                      ),
+                    ),
+                    h(
+                      'div',
+                      { className: 'tfa-xs tfa-muted tfa-stack' },
+                      h('div', null, `远端分片文件：${cloudSync.shardFile}`),
+                      h('div', null, `最近同步：${formatTime(cloudSync.lastSyncAt)} · 方向：${cloudSync.lastSyncDirection || '-'} · 云端 rev ${cloudSync.remoteRevision || 0}`),
+                    ),
+                  ),
+
+                  // Right column: Optional 2FA independent secondary passphrase (double encryption)
+                  h(
+                    'form',
+                    { className: 'tfa-subcard tfa-stack', onSubmit: handleEnableDoubleEncrypt },
+                    h(
+                      'div',
+                      { className: 'tfa-row tfa-between' },
+                      h('div', { className: 'tfa-strong' }, '可选：独立 2FA 二次口令（双层加密）'),
+                      h(
+                        'span',
+                        { className: `tfa-badge ${cloudSync.encryptionMode === 'double-encrypted' ? 'tfa-badge-purple' : 'tfa-badge-subtle'}` },
+                        cloudSync.encryptionMode === 'double-encrypted' ? '已启用' : '未启用',
+                      ),
+                    ),
+                    h(
+                      'div',
+                      { className: 'tfa-xs tfa-muted' },
+                      '开启后，2FA 密钥会先用独立二次口令通过 scrypt + AES-256-GCM 加密，再经由凭据中心加密上传，防止密码库与 2FA 种子共用单一口令。',
+                    ),
+                    cloudSync.encryptionMode === 'double-encrypted'
+                      ? h(
+                          'div',
+                          { className: 'tfa-field' },
+                          h('label', { className: 'tfa-label' }, cloudSync.hasSecondaryPassphraseInMemory ? '当前 2FA 二次口令（本机已解锁，修改或关闭时可留空）' : '当前 2FA 二次口令 *'),
+                          h('input', {
+                            type: 'password',
+                            className: 'tfa-input',
+                            placeholder: '输入当前二次口令',
+                            value: secCurPass,
+                            onChange: (e) => setSecCurPass(e.target.value),
+                          }),
+                        )
+                      : null,
+                    h(
+                      'div',
+                      { className: 'tfa-field' },
+                      h('label', { className: 'tfa-label' }, cloudSync.encryptionMode === 'double-encrypted' ? '新 2FA 二次口令（至少 8 位）' : '设置 2FA 独立二次口令（至少 8 位）'),
+                      h(
+                        'div',
+                        { className: 'tfa-input-row' },
+                        h('input', {
+                          type: 'password',
+                          className: 'tfa-input',
+                          minLength: 8,
+                          placeholder: '建议与凭据中心仓库口令不同',
+                          value: secNewPass,
+                          onChange: (e) => setSecNewPass(e.target.value),
+                        }),
+                        h(
+                          'button',
+                          { type: 'button', className: 'tfa-btn tfa-btn-xs', onClick: handleGenerateSecPass },
+                          '随机生成',
+                        ),
+                      ),
+                    ),
+                    h(
+                      'div',
+                      { className: 'tfa-field' },
+                      h('label', { className: 'tfa-label' }, '确认二次口令'),
+                      h('input', {
+                        type: 'password',
+                        className: 'tfa-input',
+                        minLength: 8,
+                        placeholder: '再次输入二次口令',
+                        value: secConfirmPass,
+                        onChange: (e) => setSecConfirmPass(e.target.value),
+                      }),
+                    ),
+                    h(
+                      'label',
+                      { className: 'tfa-check-row' },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: secRemember,
+                        onChange: (e) => setSecRemember(e.target.checked),
+                      }),
+                      '在本机 0600 封装记住此二次口令（新电脑仍需输入一次解锁）',
+                    ),
+                    h(
+                      'div',
+                      { className: 'tfa-actions' },
+                      h(
+                        'button',
+                        { type: 'submit', className: 'tfa-btn tfa-btn-primary tfa-btn-sm', disabled: cloudBusy || !secNewPass },
+                        cloudSync.encryptionMode === 'double-encrypted' ? '轮换二次口令并推送' : '启用双层加密并同步',
+                      ),
+                      cloudSync.encryptionMode === 'double-encrypted'
+                        ? h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'tfa-btn tfa-btn-sm tfa-btn-danger',
+                              disabled: cloudBusy,
+                              onClick: handleSwitchToAuthShared,
+                            },
+                            '关闭二次口令',
+                          )
+                        : null,
+                      cloudSync.hasSavedSecondaryPassphrase
+                        ? h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'tfa-btn tfa-btn-xs tfa-btn-ghost',
+                              disabled: cloudBusy,
+                              onClick: handleForgetSecPass,
+                            },
+                            '忘记本机记住的口令',
+                          )
+                        : null,
+                    ),
+                  ),
+                ),
+              ),
+
+              h(
+                'div',
+                { className: 'tfa-grid-2' },
+                h(
+                  'div',
+                  { className: 'tfa-card tfa-stack' },
+                  h('h2', { className: 'tfa-card-title' }, '运行策略与隐私控制'),
                 h(
                   'div',
                   null,
@@ -3128,6 +3650,7 @@ window.__ModuleLoader__.load({
                       )
                     : null,
                 ),
+              ),
               ),
             )
           : null,

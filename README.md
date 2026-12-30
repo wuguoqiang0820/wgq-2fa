@@ -13,6 +13,10 @@ DeepSeek Harness (DSH) 本地强加密双因素认证（2FA）令牌管理与验
   - 新增弹窗粘贴 `otpauth://` 自动解析填充；
   - 原生支持多行 `otpauth://` 与 **Google Authenticator `otpauth-migration://offline?data=...`**（内置轻量 Protobuf 解析器）Dry-Run 预览与去重批量导入；
   - 每条令牌支持独立保存备用恢复码，支持逐条复制并标记「已用 / 恢复可用」。
+- **凭据中心 (`wgq-auth`) 独立加密分片同步与可选二次口令**：
+  - 自动发现已安装的 `@wgq/dsh-auth`（`wgqAuth` Cordis 服务），复用已配置的 GitHub 私有仓库、PAT 与私库强制门禁，将 2FA 密钥同步至独立分片 **`dsh-2fa.enc.json`**（与 `vault.enc.json` 物理隔离，且 AAD 强绑定 `shard:2fa` 命名空间）；
+  - 支持两种云端保护模式：**共享私库口令（单层强加密，新电脑安装插件后打开即自动恢复）** 与 **独立 2FA 二次口令（真双层 `scrypt + HKDF-SHA256 + AES-256-GCM` 加密，防止与密码库单点失守）**；
+  - 多机冲突自动合并：基于条目 `updatedAt`、删除墓碑（`deletedIds`）、HOTP 计数器单调递增及恢复码已用状态黏性保留，增删改自动推送、打开面板自动拉取。
 - **本地强加密存储与便携加密备份**：
   - 默认采用本机 `0600` 封装密钥 + `HKDF-SHA256` + `AES-256-GCM`（完整头部 AAD 完整性校验），**免登录直入**；
   - 可随时在「安全与策略」中开启 **主加密口令保护**（`scrypt N=65536, r=8, p=1` + `HKDF-SHA256` + `AES-256-GCM`）及空闲自动锁定，锁定或插件卸载时自动清零内存密钥；
@@ -35,7 +39,8 @@ wgq-2fa/
 │   ├── qr-decode.js         # 纯本地二维码解码器（内置 Apache-2.0 jsQR）
 │   ├── crypto.js            # scrypt + HKDF-SHA256 + AES-256-GCM 信封与便携加密备份
 │   ├── vault-store.js       # 规范化、去重指纹、原子落盘与本地封装密钥解析
-│   ├── session-manager.js   # 会话锁定/解锁、主口令切换、CRUD、批量导入与备份恢复
+│   ├── session-manager.js   # 会话锁定/解锁、主口令切换、CRUD、批量导入、备份恢复与云分片同步
+│   ├── auth-bridge.js       # 零耦合 wgqAuth Cordis 服务探测与状态订阅桥接
 │   ├── service.js           # Cordis wgq2fa v1 跨插件受控服务
 │   ├── api-router.js        # /2fa/api HTTP 路由（fail-closed 准入）
 │   ├── admission.js         # DSH ctx.connection.admit 适配器

@@ -9,6 +9,7 @@
  */
 import { attachConnectionWatcher } from './lib/admission.js';
 import { API_PREFIX, create2faApiHandler } from './lib/api-router.js';
+import { attachAuthWatcher } from './lib/auth-bridge.js';
 import { createWgq2faService, SERVICE_NAME } from './lib/service.js';
 import { TotpVaultSessionManager } from './lib/session-manager.js';
 
@@ -17,6 +18,7 @@ export const provide = [SERVICE_NAME];
 
 export function apply(ctx, config = {}) {
   attachConnectionWatcher(ctx);
+  attachAuthWatcher(ctx);
 
   const safeEmit = (eventName, payload) => {
     try {
