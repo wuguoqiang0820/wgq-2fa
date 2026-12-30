@@ -1445,8 +1445,12 @@ window.__ModuleLoader__.load({
       const sy = Math.floor((natH - cropH) / 2);
 
       const scale = Math.min(1, maxDim / Math.max(cropW, cropH));
-      const w = Math.max(16, Math.round(cropW * scale));
-      const h = Math.max(16, Math.round(cropH * scale));
+      const drawW = Math.max(16, Math.round(cropW * scale));
+      const drawH = Math.max(16, Math.round(cropH * scale));
+      // Add a 12px white quiet-zone border so zero-margin QR screenshots decode reliably
+      const pad = 12;
+      const w = drawW + pad * 2;
+      const h = drawH + pad * 2;
 
       const canvas = document.createElement('canvas');
       canvas.width = w;
@@ -1454,10 +1458,10 @@ window.__ModuleLoader__.load({
       const ctx2d = canvas.getContext('2d', { willReadFrequently: true });
       if (!ctx2d) throw new Error('浏览器不支持 Canvas 图像解析');
 
-      // Fill solid white behind transparent QR PNGs so transparent pixels stay white (255)
+      // Fill solid white behind transparent QR PNGs & quiet-zone padding
       ctx2d.fillStyle = 'white';
       ctx2d.fillRect(0, 0, w, h);
-      ctx2d.drawImage(img, sx, sy, cropW, cropH, 0, 0, w, h);
+      ctx2d.drawImage(img, sx, sy, cropW, cropH, pad, pad, drawW, drawH);
 
       const imgData = ctx2d.getImageData(0, 0, w, h).data;
       const pixelCount = w * h;
@@ -1563,6 +1567,7 @@ window.__ModuleLoader__.load({
       const [entryModal, setEntryModal] = useState(null);
       const [inspectModal, setInspectModal] = useState(null); // { entry, revealed, verifyInput, verifyResult, loading }
       const [confirmDelete, setConfirmDelete] = useState(null);
+      const [confirmForcePush, setConfirmForcePush] = useState(false);
 
       // Import & Backup state
       const [importText, setImportText] = useState('');
@@ -3296,7 +3301,7 @@ window.__ModuleLoader__.load({
                         type: 'button',
                         className: 'tfa-btn tfa-btn-sm tfa-btn-danger',
                         disabled: cloudBusy || !authCh.ready,
-                        onClick: () => void handleCloudSync('force-push'),
+                        onClick: () => setConfirmForcePush(true),
                       },
                       '强制覆盖云端',
                     ),
@@ -4221,6 +4226,51 @@ window.__ModuleLoader__.load({
                         onClick: () => void handleDeleteEntry(confirmDelete),
                       },
                       busy ? '删除中...' : '确认删除',
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : null,
+
+        // MODAL 4: Confirm Force Push Cloud Shard
+        confirmForcePush
+          ? h(
+              'div',
+              { className: 'tfa-modal-mask', onClick: (e) => e.target === e.currentTarget && setConfirmForcePush(false) },
+              h(
+                'div',
+                { className: 'tfa-modal' },
+                h(
+                  'div',
+                  { className: 'tfa-modal-head' },
+                  h('h3', { className: 'tfa-card-title' }, '确认强制覆盖云端 2FA 分片'),
+                  h('button', { type: 'button', className: 'tfa-btn tfa-btn-ghost tfa-btn-xs', onClick: () => setConfirmForcePush(false) }, '关闭'),
+                ),
+                h(
+                  'div',
+                  { className: 'tfa-modal-body tfa-stack' },
+                  h(
+                    'div',
+                    { className: 'tfa-alert tfa-alert-warn' },
+                    `即将以本机当前 ${entries.length} 条令牌直接覆盖远端 ${cloudSync.shardFile}，远端独有的条目将被替换。若需保留双端新增，请改点「立即同步合并」。`,
+                  ),
+                  h(
+                    'div',
+                    { className: 'tfa-modal-foot' },
+                    h('button', { type: 'button', className: 'tfa-btn', onClick: () => setConfirmForcePush(false) }, '取消'),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'tfa-btn tfa-btn-danger',
+                        disabled: cloudBusy,
+                        onClick: async () => {
+                          setConfirmForcePush(false);
+                          await handleCloudSync('force-push');
+                        },
+                      },
+                      cloudBusy ? '推送中...' : '确认强制覆盖',
                     ),
                   ),
                 ),

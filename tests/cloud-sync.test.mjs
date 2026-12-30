@@ -212,6 +212,13 @@ test('double-encrypted optional secondary passphrase hides 2FA plaintext even fr
     const devB = new TotpVaultSessionManager({ dataDir: dirB, kdfParams: FAST_KDF, authService: mockAuth });
     const handlerB = create2faApiHandler({}, devB);
     try {
+      // Fresh empty device must be blocked from clobbering an existing remote shard when setting secondary passphrase
+      await devB.ensureReady();
+      await assert.rejects(
+        () => devB.configureCloudSecondaryPassphrase({ mode: 'double-encrypted', newPassphrase: 'OverwriteAttempt#1' }),
+        (err) => err.code === 'TFA_CLOUD_REMOTE_NOT_EMPTY',
+      );
+
       const pullRes = await invoke(handlerB, 'POST', '/cloud/sync', { mode: 'pull-if-newer' });
       assert.equal(pullRes.status, 200);
       assert.equal(pullRes.json.syncResult.needsSecondaryPassphrase, true);

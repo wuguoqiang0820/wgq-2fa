@@ -188,13 +188,15 @@ test('Google Authenticator otpauth-migration:// protobuf batch decoder parses TO
   assert.equal(decoded[1].digits, 8);
   assert.equal(decoded[1].counter, 7);
 
-  // Also verify mixed batch text with comments + bad lines
+  // Also verify mixed batch text with comments + bad lines + malformed % escape + truncated protobuf
   const batch = parseBatchImportText([
     '# My exported tokens',
     uri,
     `otpauth://totp/GitLab:dev?secret=${RFC4226_BASE32}&issuer=GitLab`,
+    `otpauth://totp/100%BadEscape:dev?secret=${RFC4226_BASE32}`,
+    'otpauth-migration://offline?data=Cg8K',
     'not-a-valid-uri',
   ].join('\n'));
   assert.equal(batch.entries.length, 3);
-  assert.equal(batch.errors.length, 1);
+  assert.equal(batch.errors.length, 3);
 });

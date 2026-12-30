@@ -56,6 +56,10 @@ wgq-2fa/
 ## 安装到 DSH Web Profile
 
 ```bash
+# 从 GitHub 安装（新电脑或凭据中心自动恢复使用此便携地址）
+dsh plugin --profile web add github:wuguoqiang0820/wgq-2fa
+
+# 本地开发链接安装
 dsh plugin --profile web add link:/home/wuguoqiang/orca/projects/wgq-2fa
 ```
 
