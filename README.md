@@ -8,7 +8,8 @@ DeepSeek Harness (DSH) 本地强加密双因素认证（2FA）令牌管理与验
   - 完整实现 **RFC 4648 Base32**、**RFC 4226 HOTP** 与 **RFC 6238 TOTP**（支持 `SHA1` / `SHA256` / `SHA512`、6/7/8 位验证码与 5–300 秒自定义周期）；
   - 原生支持 **Steam Guard 5 位字母数字令牌**；
   - 实时倒计时圆环、点击一键复制、下一周期验证码预览、隐私防窥遮罩、星标置顶、分组与搜索过滤、时钟偏移自校验。
-- **批量导入与恢复码追踪**：
+- **二维码识图、批量导入与恢复码追踪**：
+  - 新增弹窗与导入页支持**上传二维码图片、拖拽图片、以及直接 `Ctrl+V` 粘贴截图**（纯本地解码，支持 PNG/JPG/WebP 及透明背景/暗色反色二维码，无需外部依赖）；
   - 新增弹窗粘贴 `otpauth://` 自动解析填充；
   - 原生支持多行 `otpauth://` 与 **Google Authenticator `otpauth-migration://offline?data=...`**（内置轻量 Protobuf 解析器）Dry-Run 预览与去重批量导入；
   - 每条令牌支持独立保存备用恢复码，支持逐条复制并标记「已用 / 恢复可用」。
@@ -31,6 +32,7 @@ wgq-2fa/
 ├── locale/{zh,en}.json      # 多语言元信息
 ├── lib/
 │   ├── otp.js               # RFC 4648/4226/6238 + Steam + otpauth + Google Migration 解析
+│   ├── qr-decode.js         # 纯本地二维码解码器（内置 Apache-2.0 jsQR）
 │   ├── crypto.js            # scrypt + HKDF-SHA256 + AES-256-GCM 信封与便携加密备份
 │   ├── vault-store.js       # 规范化、去重指纹、原子落盘与本地封装密钥解析
 │   ├── session-manager.js   # 会话锁定/解锁、主口令切换、CRUD、批量导入与备份恢复

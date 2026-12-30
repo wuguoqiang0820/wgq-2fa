@@ -1120,6 +1120,37 @@ window.__ModuleLoader__.load({
   width: 96px;
 }
 
+.tfa-qr-drop {
+  border: 1.5px dashed var(--wb-border-2);
+  border-radius: var(--wb-radius-md);
+  background: var(--wb-bg);
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.tfa-qr-drop:hover,
+.tfa-qr-drop.is-dragover {
+  border-color: var(--wb-brand);
+  background: var(--wb-brand-soft);
+}
+
+.tfa-qr-drop-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.tfa-file-hidden {
+  display: none;
+}
+
 @media (max-width: 640px) {
   .tfa-page {
     padding: 12px 12px 44px;
@@ -1379,6 +1410,135 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function uint8ToBase64(bytes) {
+      let binary = '';
+      const chunk = 0x4000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        const sub = bytes.subarray(i, Math.min(i + chunk, bytes.length));
+        binary += String.fromCharCode.apply(null, sub);
+      }
+      return btoa(binary);
+    }
+
+    function loadImageElementFromFile(file) {
+      return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          URL.revokeObjectURL(url);
+          resolve(img);
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(url);
+          reject(new Error('无法读取该图片文件，请确认是有效的 PNG/JPG/WebP 图片'));
+        };
+        img.src = url;
+      });
+    }
+
+    function extractLumaPayload(img, maxDim, centerCropRatio = 1) {
+      const natW = img.naturalWidth || img.width;
+      const natH = img.naturalHeight || img.height;
+      const cropW = centerCropRatio < 1 ? Math.max(16, Math.round(natW * centerCropRatio)) : natW;
+      const cropH = centerCropRatio < 1 ? Math.max(16, Math.round(natH * centerCropRatio)) : natH;
+      const sx = Math.floor((natW - cropW) / 2);
+      const sy = Math.floor((natH - cropH) / 2);
+
+      const scale = Math.min(1, maxDim / Math.max(cropW, cropH));
+      const w = Math.max(16, Math.round(cropW * scale));
+      const h = Math.max(16, Math.round(cropH * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx2d = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx2d) throw new Error('浏览器不支持 Canvas 图像解析');
+
+      // Fill solid white behind transparent QR PNGs so transparent pixels stay white (255)
+      ctx2d.fillStyle = 'white';
+      ctx2d.fillRect(0, 0, w, h);
+      ctx2d.drawImage(img, sx, sy, cropW, cropH, 0, 0, w, h);
+
+      const imgData = ctx2d.getImageData(0, 0, w, h).data;
+      const pixelCount = w * h;
+      const luma = new Uint8Array(pixelCount);
+      for (let i = 0; i < pixelCount; i += 1) {
+        const base = i * 4;
+        luma[i] = (imgData[base] * 77 + imgData[base + 1] * 150 + imgData[base + 2] * 29) >> 8;
+      }
+      return { width: w, height: h, lumaBase64: uint8ToBase64(luma) };
+    }
+
+    async function tryBrowserBarcodeDetector(img) {
+      if (typeof window === 'undefined' || typeof window.BarcodeDetector !== 'function') return null;
+      try {
+        if (typeof window.BarcodeDetector.getSupportedFormats === 'function') {
+          const formats = await window.BarcodeDetector.getSupportedFormats();
+          if (!Array.isArray(formats) || !formats.includes('qr_code')) return null;
+        }
+        const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+        const results = await detector.detect(img);
+        for (const item of results || []) {
+          const raw = String(item?.rawValue || '').trim();
+          if (raw.toLowerCase().startsWith('otpauth://') || raw.toLowerCase().startsWith('otpauth-migration://')) {
+            return raw;
+          }
+        }
+      } catch {
+        // Fall back seamlessly to server jsQR decoder
+      }
+      return null;
+    }
+
+    async function decodeQrImageFile(file) {
+      const img = await loadImageElementFromFile(file);
+
+      // 1. Fast native browser path when supported
+      const nativeRaw = await tryBrowserBarcodeDetector(img);
+      if (nativeRaw) {
+        const previewData = await apiFetch('/import/parse', {
+          method: 'POST',
+          body: JSON.stringify({ text: nativeRaw }),
+        });
+        const singleParsed = parseClientOtpAuthUri(nativeRaw);
+        return {
+          rawText: nativeRaw,
+          count: previewData.preview?.summary?.totalParsed || (singleParsed ? 1 : 0),
+          entries: singleParsed ? [singleParsed] : [],
+          preview: previewData.preview || null,
+        };
+      }
+
+      // 2. Universal cross-platform path via Canvas grayscale -> POST /2fa/api/qr/decode (vendored jsQR)
+      const natMax = Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height);
+      const attempts = [
+        { maxDim: 1400, crop: 1 },
+      ];
+      if (natMax > 800) {
+        attempts.push({ maxDim: 760, crop: 1 });
+      }
+      if (natMax > 500) {
+        attempts.push({ maxDim: 1000, crop: 0.72 });
+      }
+
+      let lastErr = null;
+      for (const att of attempts) {
+        const payload = extractLumaPayload(img, att.maxDim, att.crop);
+        try {
+          return await apiFetch('/qr/decode', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+        } catch (err) {
+          lastErr = err;
+          if (err.code !== 'TFA_QR_NOT_FOUND') {
+            throw err;
+          }
+        }
+      }
+      throw lastErr || new Error('未在图片中识别到有效二维码');
+    }
+
     function TwoFactorWorkbenchPanel() {
       useEffect(() => {
         ensureStyle();
@@ -1409,9 +1569,15 @@ window.__ModuleLoader__.load({
       const [importGroup, setImportGroup] = useState('其他');
       const [importSkipDup, setImportSkipDup] = useState(true);
       const [importPreview, setImportPreview] = useState(null);
+      const [qrDecoding, setQrDecoding] = useState(false);
+      const [modalDragOver, setModalDragOver] = useState(false);
+      const [importDragOver, setImportDragOver] = useState(false);
       const [exportPassphrase, setExportPassphrase] = useState('');
       const [importBackupJson, setImportBackupJson] = useState('');
       const [importBackupPassphrase, setImportBackupPassphrase] = useState('');
+
+      const modalQrInputRef = useRef(null);
+      const importQrInputRef = useRef(null);
 
       // Passphrase config state
       const [curPass, setCurPass] = useState('');
@@ -1707,16 +1873,17 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const handleParseImport = async () => {
-        if (!importText.trim()) {
-          showToast('请先粘贴 otpauth:// 或 otpauth-migration:// 内容', 'err');
+      const handleParseImport = useCallback(async (overrideText) => {
+        const textToUse = typeof overrideText === 'string' ? overrideText : importText;
+        if (!textToUse.trim()) {
+          showToast('请先上传二维码图片或粘贴 otpauth:// 链接', 'err');
           return;
         }
         setBusy(true);
         try {
           const data = await apiFetch('/import/parse', {
             method: 'POST',
-            body: JSON.stringify({ text: importText }),
+            body: JSON.stringify({ text: textToUse }),
           });
           setImportPreview(data.preview);
           showToast(`解析完成：共识别 ${data.preview.summary.totalParsed} 条令牌`);
@@ -1725,7 +1892,114 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy(false);
         }
-      };
+      }, [importText, showToast]);
+
+      const handleModalQrFiles = useCallback(async (fileList) => {
+        const files = Array.from(fileList || []).filter((f) => f && f.type.startsWith('image/'));
+        if (files.length === 0) return;
+        setQrDecoding(true);
+        try {
+          const res = await decodeQrImageFile(files[0]);
+          const rawText = String(res.rawText || '').trim();
+          const parsedCount = Number(res.count || 0);
+
+          const first = (Array.isArray(res.entries) && res.entries[0]) || parseClientOtpAuthUri(rawText);
+          if (rawText.toLowerCase().startsWith('otpauth-migration://') && (parsedCount > 1 || !first || !first.secret)) {
+            setEntryModal(null);
+            setTab('import');
+            setImportText(rawText);
+            if (res.preview) {
+              setImportPreview(res.preview);
+            } else {
+              void handleParseImport(rawText);
+            }
+            showToast(`识别到 Google 迁移二维码（含 ${parsedCount || 1} 条令牌），已切换至批量导入页`);
+            return;
+          }
+
+          if (!first) {
+            throw new Error('二维码解析结果缺少 2FA 参数');
+          }
+          setEntryModal((m) => (
+            m
+              ? {
+                  ...m,
+                  uri: rawText.toLowerCase().startsWith('otpauth://') ? rawText : '',
+                  issuer: first.issuer || m.issuer,
+                  account: first.account || m.account,
+                  secret: first.secret || m.secret,
+                  type: first.type || m.type,
+                  algorithm: first.algorithm || m.algorithm,
+                  digits: String(first.digits || m.digits),
+                  period: String(first.period || m.period),
+                  counter: String(first.counter ?? m.counter),
+                }
+              : m
+          ));
+          showToast(`已从二维码自动填充：${first.issuer || first.account}`);
+        } catch (err) {
+          showToast(err.message || '识别二维码失败', 'err');
+        } finally {
+          setQrDecoding(false);
+          if (modalQrInputRef.current) modalQrInputRef.current.value = '';
+        }
+      }, [handleParseImport, showToast]);
+
+      const handleImportQrFiles = useCallback(async (fileList) => {
+        const files = Array.from(fileList || []).filter((f) => f && f.type.startsWith('image/'));
+        if (files.length === 0) return;
+        setQrDecoding(true);
+        const decodedLines = [];
+        const failedNames = [];
+        try {
+          for (const file of files) {
+            try {
+              const res = await decodeQrImageFile(file);
+              if (res?.rawText) decodedLines.push(res.rawText.trim());
+            } catch (err) {
+              failedNames.push(`${file.name || '截图'}(${err.message || '识别失败'})`);
+            }
+          }
+
+          if (decodedLines.length > 0) {
+            const nextText = [importText.trim(), ...decodedLines].filter(Boolean).join('\n');
+            setImportText(nextText);
+            await handleParseImport(nextText);
+          }
+          if (failedNames.length > 0) {
+            showToast(`部分图片未识别：${failedNames.slice(0, 2).join('；')}`, 'err');
+          }
+        } finally {
+          setQrDecoding(false);
+          if (importQrInputRef.current) importQrInputRef.current.value = '';
+        }
+      }, [importText, handleParseImport, showToast]);
+
+      // Support Ctrl+V / Cmd+V pasting QR code screenshots directly when Add Modal or Import tab is active
+      useEffect(() => {
+        if (!status.unlocked) return undefined;
+        if (!entryModal && tab !== 'import') return undefined;
+        const onPaste = (e) => {
+          const items = e.clipboardData?.items;
+          if (!items) return;
+          const imageFiles = [];
+          for (let i = 0; i < items.length; i += 1) {
+            if (items[i].type && items[i].type.startsWith('image/')) {
+              const f = items[i].getAsFile();
+              if (f) imageFiles.push(f);
+            }
+          }
+          if (imageFiles.length === 0) return;
+          e.preventDefault();
+          if (entryModal) {
+            void handleModalQrFiles(imageFiles);
+          } else if (tab === 'import') {
+            void handleImportQrFiles(imageFiles);
+          }
+        };
+        window.addEventListener('paste', onPaste);
+        return () => window.removeEventListener('paste', onPaste);
+      }, [status.unlocked, entryModal, tab, handleModalQrFiles, handleImportQrFiles]);
 
       const handleCommitImport = async () => {
         setBusy(true);
@@ -1985,7 +2259,7 @@ window.__ModuleLoader__.load({
                   status.protectionMode === 'passphrase' ? '主口令加密' : '本地封装已就绪',
                 ),
               ),
-              h('p', { className: 'tfa-subtitle' }, 'TOTP / HOTP / Steam 动态验证码 · 恢复码管理 · AES-256-GCM 强加密'),
+              h('p', { className: 'tfa-subtitle' }, 'TOTP / HOTP / Steam 动态验证码 · 二维码识图 / 截屏粘贴 · 恢复码管理 · AES-256-GCM 强加密'),
             ),
           ),
           h(
@@ -2206,7 +2480,7 @@ window.__ModuleLoader__.load({
                       'div',
                       { className: 'tfa-xs tfa-muted' },
                       entries.length === 0
-                        ? '支持手动输入 Base32 密钥、直接粘贴 otpauth:// URI，或批量导入 Google Authenticator 导出链接。'
+                        ? '支持上传/拖拽/粘贴二维码图片（Ctrl+V）、手动输入 Base32 密钥，或导入 Google Authenticator 迁移二维码。'
                         : '试试清空搜索关键词或切换回「全部」分组。',
                     ),
                     entries.length === 0
@@ -2437,8 +2711,49 @@ window.__ModuleLoader__.load({
                   h(
                     'div',
                     null,
-                    h('h2', { className: 'tfa-card-title' }, '批量导入 otpauth:// 或 Google Authenticator 迁移码'),
-                    h('div', { className: 'tfa-xs tfa-muted' }, '每行一条 URI，原生支持标准 otpauth://totp|hotp 与 Google Authenticator 导出的 otpauth-migration://offline?data=... 批量解析。'),
+                    h('h2', { className: 'tfa-card-title' }, '二维码识图 / 批量导入 otpauth:// 与 Google Authenticator 迁移码'),
+                    h('div', { className: 'tfa-xs tfa-muted' }, '可直接上传多张二维码图片、拖拽图片到此或按 Ctrl+V 粘贴截图（支持普通 2FA 二维码及 Google Authenticator 迁移二维码），也可手动每行粘贴一条 URI。'),
+                  ),
+                ),
+                h(
+                  'div',
+                  {
+                    className: `tfa-qr-drop${importDragOver ? ' is-dragover' : ''}`,
+                    onDragOver: (e) => { e.preventDefault(); setImportDragOver(true); },
+                    onDragLeave: () => setImportDragOver(false),
+                    onDrop: (e) => {
+                      e.preventDefault();
+                      setImportDragOver(false);
+                      void handleImportQrFiles(e.dataTransfer?.files);
+                    },
+                  },
+                  h(
+                    'div',
+                    { className: 'tfa-qr-drop-info' },
+                    h('span', { className: 'tfa-strong' }, qrDecoding ? '正在本地识别二维码图片...' : '上传 / 拖拽二维码图片，或直接按 Ctrl+V 粘贴截图'),
+                    h('span', { className: 'tfa-xs tfa-muted' }, '支持同时选择多张 PNG / JPG / WebP 截图，纯本地解码，图片绝不上传外网。'),
+                  ),
+                  h(
+                    'div',
+                    { className: 'tfa-actions' },
+                    h('input', {
+                      ref: importQrInputRef,
+                      type: 'file',
+                      accept: 'image/*',
+                      multiple: true,
+                      className: 'tfa-file-hidden',
+                      onChange: (e) => void handleImportQrFiles(e.target.files),
+                    }),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'tfa-btn tfa-btn-primary tfa-btn-sm',
+                        disabled: qrDecoding || busy,
+                        onClick: () => importQrInputRef.current && importQrInputRef.current.click(),
+                      },
+                      qrDecoding ? '识别中...' : '选择二维码图片（可多选）',
+                    ),
                   ),
                 ),
                 h(
@@ -2488,7 +2803,7 @@ window.__ModuleLoader__.load({
                     { className: 'tfa-actions' },
                     h(
                       'button',
-                      { type: 'button', className: 'tfa-btn', disabled: busy, onClick: handleParseImport },
+                      { type: 'button', className: 'tfa-btn', disabled: busy, onClick: () => void handleParseImport() },
                       '解析预览',
                     ),
                     h(
@@ -2896,25 +3211,69 @@ window.__ModuleLoader__.load({
                   !entryModal.id
                     ? h(
                         'div',
-                        { className: 'tfa-subcard tfa-field' },
-                        h('label', { className: 'tfa-label' }, '快捷解析 otpauth:// URI（可选，粘贴后自动识别下方字段）'),
+                        { className: 'tfa-stack' },
                         h(
                           'div',
-                          { className: 'tfa-input-row' },
-                          h('input', {
-                            className: 'tfa-input tfa-mono',
-                            placeholder: 'otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP&issuer=GitHub',
-                            value: entryModal.uri,
-                            onChange: (e) => {
-                              const nextUri = e.target.value;
-                              const parsed = parseClientOtpAuthUri(nextUri);
-                              if (parsed) {
-                                setEntryModal((m) => ({ ...m, uri: nextUri, ...parsed }));
-                              } else {
-                                setEntryModal((m) => ({ ...m, uri: nextUri }));
-                              }
+                          {
+                            className: `tfa-qr-drop${modalDragOver ? ' is-dragover' : ''}`,
+                            onDragOver: (e) => { e.preventDefault(); setModalDragOver(true); },
+                            onDragLeave: () => setModalDragOver(false),
+                            onDrop: (e) => {
+                              e.preventDefault();
+                              setModalDragOver(false);
+                              void handleModalQrFiles(e.dataTransfer?.files);
                             },
-                          }),
+                          },
+                          h(
+                            'div',
+                            { className: 'tfa-qr-drop-info' },
+                            h('span', { className: 'tfa-strong' }, qrDecoding ? '正在识别二维码...' : '二维码图片快捷录入（上传 / 拖拽 / Ctrl+V 粘贴截图）'),
+                            h('span', { className: 'tfa-xs tfa-muted' }, '纯本机解析 PNG/JPG/WebP 二维码，识别后自动填充下方全部字段；Google 迁移码含多条时将自动跳转批量导入。'),
+                          ),
+                          h(
+                            'div',
+                            { className: 'tfa-actions' },
+                            h('input', {
+                              ref: modalQrInputRef,
+                              type: 'file',
+                              accept: 'image/*',
+                              className: 'tfa-file-hidden',
+                              onChange: (e) => void handleModalQrFiles(e.target.files),
+                            }),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'tfa-btn tfa-btn-primary tfa-btn-sm',
+                                disabled: qrDecoding || busy,
+                                onClick: () => modalQrInputRef.current && modalQrInputRef.current.click(),
+                              },
+                              qrDecoding ? '识别中...' : '上传二维码图片',
+                            ),
+                          ),
+                        ),
+                        h(
+                          'div',
+                          { className: 'tfa-subcard tfa-field' },
+                          h('label', { className: 'tfa-label' }, '或粘贴 otpauth:// URI（可选，粘贴后自动识别下方字段）'),
+                          h(
+                            'div',
+                            { className: 'tfa-input-row' },
+                            h('input', {
+                              className: 'tfa-input tfa-mono',
+                              placeholder: 'otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP&issuer=GitHub',
+                              value: entryModal.uri,
+                              onChange: (e) => {
+                                const nextUri = e.target.value;
+                                const parsed = parseClientOtpAuthUri(nextUri);
+                                if (parsed) {
+                                  setEntryModal((m) => ({ ...m, uri: nextUri, ...parsed }));
+                                } else {
+                                  setEntryModal((m) => ({ ...m, uri: nextUri }));
+                                }
+                              },
+                            }),
+                          ),
                         ),
                       )
                     : null,
