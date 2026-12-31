@@ -716,6 +716,20 @@ window.__ModuleLoader__.load({
 /* @workbench-ui:end */
 
 /* @wgq/dsh-2fa plugin extensions (strictly using --wb-* tokens) */
+/* DSH mounts the panel in its 'main' slot inside a clipped flex column (.mainPanel, whose .centerCol
+   ancestor is overflow:hidden) that never scrolls by itself, so the panel owns its vertical scroller.
+   flex:1 + min-height:0 fills that column; in a host that scrolls itself (plugin manager config
+   section, standalone preview) the height stays indefinite and this collapses to content height. */
+.tfa-scroll-host {
+  box-sizing: border-box;
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .tfa-page {
   width: 100%;
   max-width: var(--wb-max-width);
@@ -1287,6 +1301,14 @@ window.__ModuleLoader__.load({
     function DetailBadge({ subject } = {}) {
       if (subject && (subject.kind !== 'bundle' || subject.pkg?.name !== PKG_NAME)) return null;
       return h('span', { className: 'tfa-badge tfa-badge-info' }, 'TOTP/HOTP/Steam · AES-256-GCM');
+    }
+
+    /**
+     * Root of every panel view: the panel's own scroll host (.tfa-scroll-host) wrapping the centred
+     * page column, so the page keeps its max-width centring while the scrollbar stays at the panel edge.
+     */
+    function ScrollPage({ className, children }) {
+      return h('div', { className: 'tfa-scroll-host' }, h('div', { className }, children));
     }
 
     function Switch({ checked, onChange, disabled, label }) {
@@ -2348,7 +2370,7 @@ window.__ModuleLoader__.load({
       // Loading State
       if (loading && !overview) {
         return h(
-          'div',
+          ScrollPage,
           { className: 'tfa-root tfa-page' },
           h('div', { className: 'tfa-empty' }, '正在加载 2FA 强加密保险库...'),
         );
@@ -2358,7 +2380,7 @@ window.__ModuleLoader__.load({
       if (!status.unlocked) {
         const isPassphraseMode = status.protectionMode === 'passphrase';
         return h(
-          'div',
+          ScrollPage,
           { className: 'tfa-root tfa-page' },
           h(
             'form',
@@ -2415,7 +2437,7 @@ window.__ModuleLoader__.load({
 
       // Main Unlocked Workbench
       return h(
-        'div',
+        ScrollPage,
         { className: 'tfa-root tfa-page' },
 
         // Header Row
